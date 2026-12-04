@@ -208,73 +208,166 @@ def calculate_trust_score(
     # ========================================================
     # 3. IDENTITY VERIFICATION — 20
     #
-    # GitHub  = 10
-    # LinkedIn = 10
-    #
-    # Missing evidence = 0
-    # Mismatch           = 0
-    # Match              = full points
+    # GitHub identity  = 10
+    # LinkedIn identity = 10
     # ========================================================
 
     github_match = bool(
-        identity.get(
-            "github_match",
-            False,
-        )
+        identity.get("github_match", False)
     )
 
     linkedin_match = bool(
-        identity.get(
-            "linkedin_match",
-            False,
-        )
+        identity.get("linkedin_match", False)
     )
 
     github_found = bool(
-        github_evidence.get(
-            "profile_found",
-            False,
-        )
+        github_evidence.get("profile_found", False)
     )
 
     linkedin_authorized = bool(
-        linkedin_evidence.get(
-            "authorized_source",
-            False,
-        )
+        linkedin_evidence.get("authorized_source", False)
     )
 
     identity_score = 0
 
-    # --------------------------------------------------------
-    # GitHub identity — 10
-    # --------------------------------------------------------
-
-    if github_match:
+    if github_found and github_match:
         identity_score += 10
 
-    # Do not reward GitHub merely because a profile exists.
-    # It must match the candidate identity.
-
-    # --------------------------------------------------------
-    # LinkedIn identity — 10
-    # --------------------------------------------------------
-
-    if (
-        linkedin_authorized
-        and linkedin_match
-    ):
+    if linkedin_authorized and linkedin_match:
         identity_score += 10
 
-    identity_score = min(
-        identity_score,
-        20,
+    breakdown["identity_verification"] = identity_score
+    # ========================================================
+    # 4. GITHUB QUALITY — 15
+    #
+    # Repository evidence quality = 5
+    # Technology diversity        = 5
+    # Repository evidence coverage = 5
+    # ========================================================
+
+    repositories = github_evidence.get(
+        "repositories", []
     )
 
-    breakdown["identity_verification"] = (
-        identity_score
-    )
+    if not isinstance(repositories, list):
+        repositories = []
 
+    github_score = 0
+
+    if github_found and github_match and repositories:
+
+        valid_repositories = [
+            repo for repo in repositories
+            if isinstance(repo, dict)
+        ]
+
+        if valid_repositories:
+
+            technology_set = set()
+            quality_repositories = 0
+
+            for repo in valid_repositories:
+
+                language = repo.get("language")
+
+                technologies = repo.get(
+                    "technologies", []
+                )
+
+                topics = repo.get("topics", [])
+
+                if not isinstance(technologies, list):
+                    technologies = []
+
+                if not isinstance(topics, list):
+                    topics = []
+
+                if language:
+                    technology_set.add(
+                        str(language).strip().lower()
+                    )
+
+                for technology in technologies:
+                    if technology:
+                        technology_set.add(
+                            str(technology).strip().lower()
+                        )
+
+                for topic in topics:
+                    if topic:
+                        technology_set.add(
+                            str(topic).strip().lower()
+                        )
+
+                if language or technologies or topics:
+                    quality_repositories += 1
+
+            # Repository metadata quality — 5
+            metadata_ratio = (
+                quality_repositories
+                / len(valid_repositories)
+            )
+
+            github_score += round(
+                metadata_ratio * 5
+            )
+
+            # Technology diversity — 5
+            github_score += min(
+                5,
+                len(technology_set)
+            )
+
+            # Evidence coverage — 5
+            if valid_repositories:
+                coverage_ratio = (
+                    quality_repositories
+                    / len(valid_repositories)
+                )
+
+                github_score += round(
+                    coverage_ratio * 5
+                )
+
+    github_score = min(github_score, 15)
+
+    breakdown["github_quality"] = github_score
+    # ========================================================
+    # 5. LINKEDIN VERIFICATION — 15
+    #
+    # Profile completeness, not authorization or identity.
+    # ========================================================
+
+    linkedin_fields = [
+        "headline",
+        "about",
+        "skills",
+        "experience",
+        "education",
+        "certifications",
+    ]
+
+    linkedin_score = 0
+
+    if linkedin_authorized:
+
+        populated_fields = 0
+
+        for field in linkedin_fields:
+
+            value = linkedin_evidence.get(field)
+
+            if isinstance(value, str) and value.strip():
+                populated_fields += 1
+
+            elif isinstance(value, (list, dict)) and value:
+                populated_fields += 1
+
+        linkedin_score = round(
+            (populated_fields / len(linkedin_fields)) * 15
+        )
+
+    breakdown["linkedin_verification"] = linkedin_score
     # ========================================================
     # 4. GITHUB QUALITY — 15
     #
