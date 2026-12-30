@@ -66,8 +66,6 @@ LINKEDIN_SCOPES = [
 # For production, use a database, Redis, or another
 # server-side persistent storage mechanism.
 
-OAUTH_STATES: set[str] = set()
-
 OAUTH_RESULTS: dict[str, dict] = {}
 
 
@@ -77,37 +75,27 @@ OAUTH_RESULTS: dict[str, dict] = {}
 
 def generate_oauth_state() -> str:
     """
-    Generate a random OAuth state value.
-
-    Used for CSRF protection.
+    Generate a secure random OAuth state.
     """
 
-    state = secrets.token_urlsafe(32)
-
-    OAUTH_STATES.add(state)
-
-    return state
+    return secrets.token_urlsafe(32)
 
 
 def validate_oauth_state(
     state: str,
+    stored_state: str,
 ) -> bool:
     """
-    Validate and consume an OAuth state.
-
-    A state can only be used once.
+    Validate OAuth state using constant-time comparison.
     """
 
-    if not state:
+    if not state or not stored_state:
         return False
 
-    if state not in OAUTH_STATES:
-        return False
-
-    OAUTH_STATES.remove(state)
-
-    return True
-
+    return secrets.compare_digest(
+        state,
+        stored_state,
+    )
 
 # ============================================================
 # OAuth Result Storage
@@ -479,6 +467,16 @@ def build_linkedin_profile_data(
             "",
         ),
 
+        "headline": (
+            extract_localized_value(identity_data.get("headline"))
+            or identity_data.get("headline", "")
+            or identity_data.get("localizedHeadline", "")
+        ),
+
+        "locale": identity_data.get("locale", ""),
+
+        "email_verified": identity_data.get("email_verified"),
+
         "verification_categories": (
             verification_categories
         ),
@@ -487,7 +485,6 @@ def build_linkedin_profile_data(
             verification_data
         ),
     }
-
 
 # ============================================================
 # Complete Authorized LinkedIn Analysis

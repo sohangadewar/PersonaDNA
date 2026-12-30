@@ -11,24 +11,19 @@ import pyttsx3
 # Text-to-Speech
 # ============================================================
 
-engine = pyttsx3.init()
-
+engine = pyttsx3.init("sapi5")
 engine.setProperty("rate", 165)
 engine.setProperty("volume", 1.0)
 
-
 def speak(text: str):
-    """Print and speak Jarvis response."""
-
     print(f"\nJarvis: {text}")
 
     try:
-        engine.say(text)
+        engine.say(str(text))
         engine.runAndWait()
+
     except Exception as error:
-        print(f"TTS Error: {error}")
-
-
+        print(f"TTS Error: {repr(error)}")
 # ============================================================
 # Speech Recognition
 # ============================================================
@@ -371,7 +366,6 @@ def start_jarvis(analysis_result=None):
                 "Data Science",
                 "Git",
                 "GitHub",
-                "Google Cloud",
                 "RAG",
                 "LangChain",
             ],

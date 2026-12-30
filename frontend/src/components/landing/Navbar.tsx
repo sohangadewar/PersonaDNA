@@ -25,19 +25,6 @@ const Navbar = () => {
     setIsOpen(false);
   };
 
-  const handleGenerateDNA = () => {
-    const section = document.getElementById("generate-dna");
-
-    if (section) {
-      section.scrollIntoView({
-        behavior: "smooth",
-        block: "start",
-      });
-    }
-
-    setIsOpen(false);
-  };
-
   return (
     <motion.nav
       initial={{ y: -40, opacity: 0 }}
@@ -46,7 +33,6 @@ const Navbar = () => {
       className="fixed left-0 right-0 top-0 z-50 border-b border-white/10 bg-[#09090B]/85 backdrop-blur-xl"
     >
       <div className="mx-auto flex h-20 max-w-7xl items-center justify-between px-21">
-     
         {/* BRAND */}
         <button
           onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
@@ -55,7 +41,7 @@ const Navbar = () => {
           <img
             src="/personadna-navbar-logo.png"
             alt="PersonaDNA"
-            className="h-50  w-70 object-contain"
+            className="h-50 w-70 object-contain"
           />
         </button>
 
@@ -70,16 +56,6 @@ const Navbar = () => {
               {item.label}
             </button>
           ))}
-        </div>
-
-        {/* DESKTOP CTA */}
-        <div className="hidden md:block">
-          <button
-            onClick={handleGenerateDNA}
-            className="rounded-xl bg-blue-600 px-21 py-3 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-500 hover:shadow-blue-500/30"
-          >
-            Generate DNA
-          </button>
         </div>
 
         {/* MOBILE MENU BUTTON */}
@@ -109,13 +85,6 @@ const Navbar = () => {
                 {item.label}
               </button>
             ))}
-
-            <button
-              onClick={handleGenerateDNA}
-              className="mt-2 rounded-xl bg-blue-600 py-3 font-semibold text-white transition hover:bg-blue-500"
-            >
-              Generate DNA
-            </button>
           </div>
         </motion.div>
       )}

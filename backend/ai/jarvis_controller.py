@@ -1,54 +1,73 @@
 
-# ============================================================
-# PersonaDNA - Jarvis Voice Recruiter Assistant
-# ============================================================
+import os
+from pathlib import Path
 
 import speech_recognition as sr
 import pyttsx3
+from dotenv import load_dotenv
+from google import genai
 
 
 # ============================================================
-# Text-to-Speech
+# ENVIRONMENT CONFIGURATION
 # ============================================================
 
-engine = pyttsx3.init()
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+ENV_PATH = PROJECT_ROOT / ".env"
 
-engine.setProperty("rate", 165)
-engine.setProperty("volume", 1.0)
+load_dotenv(dotenv_path=ENV_PATH, override=True)
 
+print("ENV file found:", ENV_PATH.exists())
+print(
+    "Gemini API key loaded:",
+    bool(os.getenv("GEMINI_API_KEY"))
+)
+
+
+# ============================================================
+# TEXT-TO-SPEECH
+# ============================================================
 
 def speak(text: str):
-    """Print response and speak it with correct pronunciation."""
-
-    # Show original branding in terminal
     print(f"\nJarvis: {text}")
 
-    # Improve pronunciation for TTS
-    speech_text = text.replace(
-        "PersonaDNA",
-        "Persona D N A"
-    )
+    engine = None
 
     try:
+        speech_text = str(text).replace(
+            "PersonaDNA",
+            "Persona D N A"
+        )
+
+        engine = pyttsx3.init("sapi5")
+        engine.setProperty("rate", 165)
+        engine.setProperty("volume", 1.0)
+
         engine.say(speech_text)
         engine.runAndWait()
 
     except Exception as error:
-        print(f"TTS Error: {error}")
+        print(f"TTS Error: {repr(error)}")
+
+    finally:
+        if engine:
+            try:
+                engine.stop()
+            except Exception as error:
+                print(f"TTS Stop Error: {repr(error)}")
 
 
 # ============================================================
-# Speech Recognition
+# SPEECH RECOGNITION
 # ============================================================
 
 recognizer = sr.Recognizer()
 
 
 def listen():
-    """Listen to microphone and convert speech to text."""
+    """Listen to microphone and convert speech into text."""
 
     try:
-
         with sr.Microphone() as source:
 
             print("\nListening...")
@@ -59,7 +78,6 @@ def listen():
             )
 
             try:
-
                 audio = recognizer.listen(
                     source,
                     timeout=5,
@@ -67,65 +85,141 @@ def listen():
                 )
 
             except sr.WaitTimeoutError:
-
                 print("No speech detected.")
                 return ""
 
     except OSError as error:
-
         print(f"Microphone Error: {error}")
-
-        speak(
-            "I cannot access the microphone."
-        )
-
+        speak("I cannot access the microphone.")
         return ""
 
     try:
-
         print("Processing speech...")
 
-        command = recognizer.recognize_google(
-            audio
-        )
+        command = recognizer.recognize_google(audio)
 
         print(f"You: {command}")
 
         return command.lower().strip()
 
     except sr.UnknownValueError:
-
         print("Sorry, I could not understand that.")
-
-        speak(
-            "Sorry, I could not understand what you said."
-        )
-
+        speak("Sorry, I could not understand what you said.")
         return ""
 
     except sr.RequestError as error:
-
-        print(
-            f"Speech recognition service error: {error}"
-        )
-
+        print(f"Speech recognition service error: {error}")
         speak(
             "I am unable to connect to the speech recognition service."
         )
-
         return ""
 
 
 # ============================================================
-# PersonaDNA Command Processor
+# GEMINI AI RESPONSE
 # ============================================================
 
-def process_jarvis_command(
-    command: str,
-    analysis_result: dict,
-):
+def get_ai_response(question, analysis_result):
+
+    try:
+        api_key = os.getenv("GEMINI_API_KEY")
+
+        print(
+            "Gemini key visible to Jarvis:",
+            bool(api_key)
+        )
+
+        if not api_key:
+            print("GEMINI_API_KEY is missing.")
+            return "My AI response service is not configured."
+
+        client = genai.Client(api_key=api_key)
+
+        prompt = f"""
+You are Jarvis, the AI assistant inside PersonaDNA.
+
+You were developed by Sohan Gadewar as part of the PersonaDNA project.
+
+Your role is to help recruiters understand candidate
+verification, trust scores, skills, projects, and risks.
+
+Candidate analysis data:
+{analysis_result}
+
+User question:
+{question}
+
+Instructions:
+
+1. Answer clearly and naturally.
+2. Use candidate analysis data whenever relevant.
+3. Do not invent candidate information.
+4. If the answer is not available in the candidate data,
+   explain that clearly.
+5. You can answer general questions about PersonaDNA,
+   your purpose, and your development.
+6. Keep answers concise and suitable for voice output.
+"""
+
+        response = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=prompt
+        )
+
+        if response.text:
+            return response.text.strip()
+
+        return "I couldn't generate a response."
+
+    except Exception as error:
+        print(f"AI Response Error: {repr(error)}")
+        return "Sorry, I couldn't process that question."
+
+
+# ============================================================
+# PROCESS JARVIS COMMANDS
+# ============================================================
+
+def process_jarvis_command(command, analysis_result):
 
     command = command.lower().strip()
+
+    # ========================================================
+    # VOICE SHUTDOWN
+    # ========================================================
+
+    shutdown_phrases = [
+        "bye jarvis",
+        "goodbye jarvis",
+        "stop jarvis",
+        "shutdown jarvis",
+        "shut down jarvis",
+        "exit jarvis",
+        "exit",
+        "quit",
+        "goodbye",
+        "shut down",
+        "stop"
+    ]
+
+    if any(phrase in command for phrase in shutdown_phrases):
+        return "__EXIT__"
+
+    # ========================================================
+    # WHO BUILT JARVIS
+    # ========================================================
+
+    if any(phrase in command for phrase in [
+        "who built you",
+        "who created you",
+        "who developed you",
+        "who made you"
+    ]):
+
+        return (
+            "I was built by Sohan Gadewar "
+            "as part of the PersonaDNA project."
+        )
 
     # ========================================================
     # INTRODUCTION
@@ -247,7 +341,7 @@ def process_jarvis_command(
         )
 
     # ========================================================
-    # SKILLS
+    # CANDIDATE SKILLS
     # ========================================================
 
     if (
@@ -257,25 +351,19 @@ def process_jarvis_command(
         or "technical skills" in command
     ):
 
-        skills = analysis_result.get(
-            "skills",
-            []
-        )
+        skills = analysis_result.get("skills", [])
 
         if not skills:
-
-            return (
-                "No candidate skills are currently available."
-            )
+            return "No candidate skills are currently available."
 
         return (
             "The candidate skills are "
-            + ", ".join(skills)
+            + ", ".join(str(skill) for skill in skills)
             + "."
         )
 
     # ========================================================
-    # PROJECTS
+    # CANDIDATE PROJECTS
     # ========================================================
 
     if (
@@ -283,16 +371,11 @@ def process_jarvis_command(
         or "candidate projects" in command
         or "what projects" in command
         or "what project" in command
-        or "what project does" in command
     ):
 
-        projects = analysis_result.get(
-            "projects",
-            []
-        )
+        projects = analysis_result.get("projects", [])
 
         if not projects:
-
             return (
                 "I do not have project information "
                 "available in the current analysis."
@@ -300,7 +383,7 @@ def process_jarvis_command(
 
         return (
             "The candidate has the following projects: "
-            + ", ".join(projects)
+            + ", ".join(str(project) for project in projects)
             + "."
         )
 
@@ -315,26 +398,10 @@ def process_jarvis_command(
         or "give me an overview of the candidate" in command
     ):
 
-        trust_score = analysis_result.get(
-            "trust_score",
-            0
-        )
-
-        ai_confidence = analysis_result.get(
-            "ai_confidence",
-            0
-        )
-
-        verified_claims = analysis_result.get(
-            "verified_claims",
-            0
-        )
-
-        risk_level = analysis_result.get(
-            "risk_level",
-            "unknown"
-        )
-
+        trust_score = analysis_result.get("trust_score", 0)
+        ai_confidence = analysis_result.get("ai_confidence", 0)
+        verified_claims = analysis_result.get("verified_claims", 0)
+        risk_level = analysis_result.get("risk_level", "unknown")
         recruiter_verdict = analysis_result.get(
             "recruiter_verdict",
             "unknown"
@@ -346,8 +413,7 @@ def process_jarvis_command(
             f"{ai_confidence} percent and "
             f"{verified_claims} verified claims. "
             f"The current risk level is {risk_level}. "
-            f"The recruiter verdict is "
-            f"{recruiter_verdict}."
+            f"The recruiter verdict is {recruiter_verdict}."
         )
 
     # ========================================================
@@ -361,35 +427,18 @@ def process_jarvis_command(
     ):
 
         return (
-            "You can ask me to introduce myself, "
-            "explain my purpose, provide the trust score, "
-            "AI confidence, verified claims, risk level, "
-            "recruiter verdict, candidate skills, "
-            "or candidate projects."
+            "You can ask me about my identity, purpose, "
+            "candidate trust score, AI confidence, verified "
+            "claims, risk level, recruiter verdict, "
+            "candidate skills, or projects. "
+            "You can say Bye Jarvis to shut me down."
         )
 
     # ========================================================
-    # EXIT
+    # UNKNOWN COMMAND - GEMINI FALLBACK
     # ========================================================
 
-    if (
-        command == "exit"
-        or command == "quit"
-        or command == "stop"
-        or command == "goodbye"
-        or "shut down" in command
-    ):
-
-        return "__EXIT__"
-
-    # ========================================================
-    # UNKNOWN COMMAND
-    # ========================================================
-
-    return (
-            "I don’t have that information. Try asking about trust, risk, skills, projects, or verification."
-
-    )
+    return get_ai_response(command, analysis_result)
 
 
 # ============================================================
@@ -405,13 +454,9 @@ def start_jarvis(analysis_result=None):
     if analysis_result is None:
 
         analysis_result = {
-
             "trust_score": 74,
-
             "ai_confidence": 78,
-
             "verified_claims": 6,
-
             "risk_level": "Medium",
 
             "recruiter_verdict": (
@@ -438,15 +483,15 @@ def start_jarvis(analysis_result=None):
                 "GitHub",
                 "Google Cloud",
                 "RAG",
-                "LangChain",
+                "LangChain"
             ],
 
             "projects": [
                 "PersonaDNA",
                 "Smart Attendance System",
                 "PlacementGPT",
-                "Jarvis AI Desktop Assistant",
-            ],
+                "Jarvis AI Desktop Assistant"
+            ]
         }
 
     # ========================================================
@@ -458,7 +503,8 @@ def start_jarvis(analysis_result=None):
     print("=" * 60)
 
     speak(
-        "Hello. I am Jarvis, the PersonaDNA AI recruiting assistant."
+        "Hello. I am Jarvis, "
+        "the PersonaDNA AI recruiting assistant."
     )
 
     speak(
@@ -484,7 +530,8 @@ def start_jarvis(analysis_result=None):
         if response == "__EXIT__":
 
             speak(
-                "Goodbye. PersonaDNA verification session ended."
+                "Goodbye. "
+                "PersonaDNA verification session ended."
             )
 
             break

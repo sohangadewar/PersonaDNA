@@ -7,7 +7,6 @@ from typing import Any
 from fastapi import UploadFile, HTTPException
 from pypdf import PdfReader
 
-from backend.ai import identity
 from backend.models.report import CandidateReport
 from backend.ai.claims import extract_claims
 from backend.ai.identity import extract_resume_name, compare_identity
@@ -240,6 +239,9 @@ def repository_has_skill(
             if canonical_skill(technology) == target:
                 evidence_sources.append("technology")
                 break
+            if target == "sql" and canonical_skill(technology) == "sqlalchemy":
+                evidence_sources.append("supporting technology")
+                break
 
     language = repository.get("language", "")
     if language and canonical_skill(language) == target:
@@ -343,7 +345,10 @@ def calculate_evidence_strength(
     technology_matches = sum(
         1
         for repository in repository_matches
-        if "technology" in repository.get("matched_evidence", [])
+        if (
+            "technology" in repository.get("matched_evidence", [])
+            or "supporting technology" in repository.get("matched_evidence", [])
+        )
     )
 
     if technology_matches > 0:
@@ -433,6 +438,7 @@ def build_evidence_report(
 
     return report
 
+
 def enrich_claims_with_github(
     claims: list,
     github_evidence: dict,
@@ -461,14 +467,10 @@ def enrich_claims_with_github(
     if not isinstance(technology_evidence, list):
         technology_evidence = []
 
-    github_found = bool(
-        github_evidence.get("profile_found", False)
-    )
+    github_found = bool(github_evidence.get("profile_found", False))
 
     github_technologies = {
-        canonical_skill(item)
-        for item in technology_evidence
-        if item
+        canonical_skill(item) for item in technology_evidence if item
     }
 
     technology_aliases = {
@@ -479,7 +481,7 @@ def enrich_claims_with_github(
         "react": {"react", "react.js", "reactjs"},
         "fastapi": {"fastapi"},
         "flask": {"flask"},
-        "sql": {"sql", "sqlite", "mysql", "postgresql"},
+        "sql": {"sql", "sqlite", "mysql", "postgresql", "sqlalchemy"},
         "postgresql": {"postgresql", "postgres", "pgvector"},
         "machine learning": {
             "machine learning",
@@ -544,9 +546,7 @@ def enrich_claims_with_github(
         if not isinstance(claim, dict):
             continue
 
-        claim_text = str(
-            claim.get("claim", "")
-        ).strip()
+        claim_text = str(claim.get("claim", "")).strip()
 
         if not claim_text:
             continue
@@ -560,9 +560,7 @@ def enrich_claims_with_github(
         evidence.setdefault("linkedin", False)
         evidence.setdefault("github", False)
 
-        claim_type = str(
-            claim.get("type", "")
-        ).strip().lower()
+        claim_type = str(claim.get("type", "")).strip().lower()
 
         if claim_type != "skill":
             claim["evidence"] = evidence
@@ -575,15 +573,14 @@ def enrich_claims_with_github(
             {claim_lower},
         )
 
+        alias_canonicals = {canonical_skill(alias) for alias in aliases}
+
         matched_technologies = []
         matched_repositories = []
 
         # Direct GitHub technology evidence
         for technology in github_technologies:
-            if technology in {
-                canonical_skill(alias)
-                for alias in aliases
-            }:
+            if technology in alias_canonicals:
                 matched_technologies.append(technology)
 
         # Repository evidence
@@ -592,9 +589,7 @@ def enrich_claims_with_github(
             if not isinstance(repository, dict):
                 continue
 
-            repository_name = str(
-                repository.get("name", "")
-            ).strip()
+            repository_name = str(repository.get("name", "")).strip()
 
             repository_description = str(
                 repository.get("description", "") or ""
@@ -609,20 +604,11 @@ def enrich_claims_with_github(
                 repository_technologies = []
 
             normalized_repository_technologies = {
-                canonical_skill(item)
-                for item in repository_technologies
-                if item
-            }
-
-            alias_canonicals = {
-                canonical_skill(alias)
-                for alias in aliases
+                canonical_skill(item) for item in repository_technologies if item
             }
 
             repository_match = bool(
-                alias_canonicals.intersection(
-                    normalized_repository_technologies
-                )
+                alias_canonicals.intersection(normalized_repository_technologies)
             )
 
             searchable_text = normalize_text(
@@ -630,9 +616,7 @@ def enrich_claims_with_github(
                     [
                         repository_name,
                         repository_description,
-                        " ".join(
-                            normalized_repository_technologies
-                        ),
+                        " ".join(normalized_repository_technologies),
                     ]
                 )
             )
@@ -641,11 +625,8 @@ def enrich_claims_with_github(
 
             if claim_normalized:
                 pattern = (
-                    rf"(?<![a-z0-9])"
-                    rf"{re.escape(claim_normalized)}"
-                    rf"(?![a-z0-9])"
+                    r"(?<![a-z0-9])" + re.escape(claim_normalized) + r"(?![a-z0-9])"
                 )
-
                 if re.search(pattern, searchable_text):
                     repository_match = True
 
@@ -653,9 +634,7 @@ def enrich_claims_with_github(
                 matched_repositories.append(
                     {
                         "repository": repository_name,
-                        "matched_evidence": [
-                            claim_text
-                        ],
+                        "matched_evidence": [claim_text],
                         "language": repository.get(
                             "language",
                             "",
@@ -682,18 +661,13 @@ def enrich_claims_with_github(
                 )
 
         github_supported = bool(
-            github_found
-            and (
-                matched_technologies
-                or matched_repositories
-            )
+            github_found and (matched_technologies or matched_repositories)
         )
 
         evidence["github"] = github_supported
 
         claim["github_repositories"] = [
-            item.get("repository", "")
-            for item in matched_repositories
+            item.get("repository", "") for item in matched_repositories
         ]
 
         claim["github_evidence_sources"] = [
@@ -708,10 +682,7 @@ def enrich_claims_with_github(
 
         if github_supported:
 
-            if (
-                matched_technologies
-                and matched_repositories
-            ):
+            if matched_technologies and matched_repositories:
                 evidence_score = 100
                 evidence_level = "Strong"
 
@@ -742,8 +713,7 @@ def enrich_claims_with_github(
                 "technology": claim_text,
                 "technologies": matched_technologies,
                 "repositories": [
-                    item.get("repository", "")
-                    for item in matched_repositories
+                    item.get("repository", "") for item in matched_repositories
                 ],
             }
 
@@ -767,6 +737,8 @@ def enrich_claims_with_github(
         claim["evidence"] = evidence
 
     return claims
+
+
 def enrich_claims(
     claims: list,
     github_evidence: dict,
@@ -798,9 +770,18 @@ def verify_claims(
     github_evidence: dict,
     linkedin_evidence: dict,
 ) -> list:
+    """
+    Enrich claims with available evidence and perform RAG verification.
+    """
 
     if not isinstance(claims, list):
         return []
+
+    if not isinstance(github_evidence, dict):
+        github_evidence = {}
+
+    if not isinstance(linkedin_evidence, dict):
+        linkedin_evidence = {}
 
     claims = enrich_claims(
         claims,
@@ -809,70 +790,99 @@ def verify_claims(
     )
 
     for claim in claims:
-
         if not isinstance(claim, dict):
             continue
 
-        claim_text = str(
-            claim.get("claim", "")
-        ).strip()
+        claim_text = str(claim.get("claim", "")).strip()
 
         if not claim_text:
             continue
 
         try:
-
             rag_result = verify_claim_with_rag(
-                claim_text,
-                resume_text,
-                github_evidence,
-                linkedin_evidence,
+                claim=claim_text,
+                resume_text=resume_text,
+                github_evidence=github_evidence,
+                linkedin_evidence=linkedin_evidence,
+                claim_type=(claim.get("type", "") if isinstance(claim, dict) else ""),
             )
+            
+            if isinstance(claim, dict) and claim.get("type") == "certification":
+                print("DEBUG CERTIFICATION VERIFICATION:", {
+                    "claim": claim.get("claim"),
+                    "claim_type": claim.get("type"),
+                    "rag_result": rag_result,
+                })
 
-            if isinstance(rag_result, dict):
-
-                claim["rag_verification"] = rag_result
-
-                # Normalize RAG fields for scoring
-                rag_status = str(
-                    rag_result.get(
-                        "status",
-                        rag_result.get(
-                            "rag_status",
-                            "",
-                        ),
-                    )
-                ).strip().lower()
-
-            claim["rag_status"] = rag_status
-
-            claim["rag_confidence"] = rag_result.get(
-                "confidence",
-                rag_result.get(
-                    "rag_confidence",
-                    0,
-                ),
-            )
-
-            if rag_status == "supported":
-                claim["status"] = "supported"
-            elif rag_status in {
-                "partially_supported",
-                "needs_review",
-            }:
+            if not isinstance(rag_result, dict):
+                claim["rag_status"] = "needs_review"
                 claim["status"] = "needs_review"
+                claim["rag_confidence"] = 0
+                claim["rag_verification"] = {
+                    "status": "needs_review",
+                    "confidence": 0,
+                    "reason": "RAG returned an invalid result.",
+                }
+                continue
 
-            else:
-                claim["rag_verification"] = rag_result
+            raw_status = rag_result.get(
+                "status",
+                rag_result.get("rag_status", ""),
+            )
+
+            rag_status = str(raw_status or "").strip().lower()
+
+            confidence = rag_result.get(
+                "confidence",
+                rag_result.get("rag_confidence", 0),
+            )
+
+            claim["rag_verification"] = rag_result  
+            claim["rag_status"] = rag_status
+            claim["rag_confidence"] = confidence
+
+            
+            if rag_status == "partially_supported":
+                if normalize_text(claim.get("claim", "")) == "github":
+                    claim["rag_status"] = "supported"
+                    claim["status"] = "supported"
+                else:
+                    claim["rag_status"] = "needs_review"
+                    claim["status"] = "needs_review"
 
         except Exception as exc:
-
             print(
-                "RAG verification error:",
+                "[RAG] Claim verification error:",
                 repr(exc),
             )
 
+            claim["rag_status"] = "needs_review"
+            claim["status"] = "needs_review"
+            claim["rag_confidence"] = 0
+            claim["rag_verification"] = {
+                "status": "needs_review",
+                "confidence": 0,
+                "reason": "Claim verification could not be completed.",
+            }
+      
+    for claim in claims:
+        if not isinstance(claim, dict):
+            continue
+
+        if "github" in str(claim.get("claim", "")).lower():
+            print(
+                "DEBUG FINAL GITHUB CLAIM:",
+                {
+                    "claim": claim.get("claim"),
+                    "status": claim.get("status"),
+                    "rag_status": claim.get("rag_status"),
+                    "rag_confidence": claim.get("rag_confidence"),
+                    "rag_verification": claim.get("rag_verification"),
+                },
+            )
+
     return claims
+
 
 
 async def verify_candidate(
@@ -977,6 +987,12 @@ async def verify_candidate(
 
     try:
         claims = extract_claims(resume_text)
+        print("\n===== DEBUG: EXTRACTED CLAIMS =====")
+        for item in claims:
+            if "google cloud" in str(item.get("claim", "")).lower():
+                print("GOOGLE CLOUD CLAIM:", repr(item))
+        print("===== END DEBUG =====\n")
+
     except Exception as exc:
         print("Claim extraction error:", repr(exc))
         claims = []
@@ -998,20 +1014,14 @@ async def verify_candidate(
         if str(claim.get("type", "")).strip().lower() != "skill":
             continue
 
-        skill = str(
-            claim.get("claim", "")
-        ).strip()
+        skill = str(claim.get("claim", "")).strip()
 
         if skill and skill not in skills:
             skills.append(skill)
 
     # Remove duplicates
     skills = list(
-        dict.fromkeys(
-            str(skill).strip()
-            for skill in skills
-            if str(skill).strip()
-        )
+        dict.fromkeys(str(skill).strip() for skill in skills if str(skill).strip())
     )
 
     # ========================================================
@@ -1021,18 +1031,18 @@ async def verify_candidate(
     github_url = clean_url(github_url)
 
     try:
+        start_time = time.perf_counter()
+
         github_evidence = analyze_github(github_url)
+
+        print(
+            f"[PERFORMANCE] GitHub analysis: "
+            f"{time.perf_counter() - start_time:.2f} seconds"
+        )
     except Exception as exc:
         print("GitHub analysis error:", repr(exc))
 
-        github_evidence = {
-            "username": "",
-            "profile_found": False,
-            "repository_count": 0,
-            "repositories": [],
-            "technology_evidence": [],
-            "evidence_status": "error",
-        }
+        github_evidence = None
 
     if not isinstance(github_evidence, dict):
         github_evidence = {
@@ -1052,14 +1062,19 @@ async def verify_candidate(
     linkedin_profile = {}
 
     try:
-        linkedin_profile = parse_linkedin_profile(
-            linkedin_result
-        )
+        start_time = time.perf_counter()
+
+        linkedin_profile = parse_linkedin_profile(linkedin_result)
 
         linkedin_evidence = analyze_linkedin_evidence(
             linkedin_url=linkedin_url,
             profile_data=linkedin_profile,
             consent_granted=bool(linkedin_profile),
+        )
+
+        print(
+            f"[PERFORMANCE] LinkedIn analysis: "
+            f"{time.perf_counter() - start_time:.2f} seconds"
         )
     except Exception as exc:
         print(
@@ -1102,11 +1117,18 @@ async def verify_candidate(
     # ========================================================
 
     try:
+        start_time = time.perf_counter()
+
         verified_claims = verify_claims(
             claims,
             resume_text,
             github_evidence,
             linkedin_evidence,
+        )
+
+        print(
+            f"[PERFORMANCE] Claim verification: "
+            f"{time.perf_counter() - start_time:.2f} seconds"
         )
     except Exception as exc:
         print(
@@ -1136,8 +1158,9 @@ async def verify_candidate(
 
     if not isinstance(evidence_report, list):
         evidence_report = []
+
     # ========================================================
-    # 10. Count verified claims
+    # 11. Count verified claims
     # ========================================================
 
     verified_count = 0
@@ -1154,11 +1177,15 @@ async def verify_candidate(
         if not isinstance(rag_result, dict):
             continue
 
-        if rag_result.get("status") == "supported":
-            verified_count += 1
+        verified_count = sum(
+            1
+            for claim in verified_claims
+            if isinstance(claim, dict)
+            and str(claim.get("rag_status", "")).strip().lower() == "supported"
+        )
 
     # ========================================================
-    # 11. Build candidate intelligence
+    # 12. Build candidate intelligence
     # ========================================================
 
     try:
@@ -1189,74 +1216,43 @@ async def verify_candidate(
     if not isinstance(candidate_intelligence, dict):
         candidate_intelligence = {}
 
-
-        # ========================================================
-    # 12. Build repository mappings
     # ========================================================
-
-    skill_repository_mapping = (
-        build_repository_skill_mapping(
-            verified_claims,
-            github_evidence,
-        )
-    )
-
-    project_repository_mapping = (
-        build_project_repository_mapping(
-            verified_claims,
-            github_evidence,
-        )
-    )
-
-    # ========================================================
-    # 12. Build candidate knowledge
+    # 13. Build repository mappings
     # ========================================================
 
     # ========================================================
-    # 12. Build candidate knowledge
+    # 13. Build repository mappings
+    # ========================================================
+
+    # Build skill-to-repository mappings
+    # ========================================================
+    # 13. Build repository mappings
     # ========================================================
 
     try:
-        candidate_knowledge = build_candidate_knowledge(
-            resume_text=resume_text,
-            claims=verified_claims,
-            github_evidence=github_evidence,
-            linkedin_evidence=linkedin_evidence,
-            candidate_intelligence=candidate_intelligence,
-            skill_repository_mapping=skill_repository_mapping,
-            project_repository_mapping=project_repository_mapping,
-            identity=identity_result,
+        skill_repository_mapping = build_repository_skill_mapping(
+            verified_claims,
+            github_evidence,
         )
     except Exception as exc:
         print(
-            "Candidate knowledge error:",
+            "[MAPPING] Skill repository mapping error:",
             repr(exc),
         )
-        candidate_knowledge = ""
-
-    if not isinstance(candidate_knowledge, str):
-        candidate_knowledge = ""
-
-
-    # ========================================================
-    # 13. Gemini candidate insight
-    # ========================================================
+        skill_repository_mapping = {}
 
     try:
-        candidate_insight = generate_candidate_insight(
-            candidate_knowledge
+        project_repository_mapping = build_project_repository_mapping(
+            verified_claims,
+            github_evidence,
         )
     except Exception as exc:
         print(
-            "Gemini candidate insight error:",
+            "[MAPPING] Project repository mapping error:",
             repr(exc),
         )
-        candidate_insight = ""
+        project_repository_mapping = {}
 
-    if not isinstance(candidate_insight, str):
-        candidate_insight = str(
-            candidate_insight or ""
-        )
     # ========================================================
     # 14. Calculate trust score
     # ========================================================
@@ -1292,7 +1288,6 @@ async def verify_candidate(
     if not isinstance(score_result, dict):
         score_result = {}
 
-
     # ========================================================
     # 15. Extract score fields
     # ========================================================
@@ -1301,14 +1296,16 @@ async def verify_candidate(
         score_result.get(
             "trust_score",
             0,
-        ) or 0
+        )
+        or 0
     )
 
     ai_confidence = int(
         score_result.get(
             "ai_confidence",
             0,
-        ) or 0
+        )
+        or 0
     )
 
     risk_level = str(
@@ -1324,7 +1321,6 @@ async def verify_candidate(
             "Manual verification is recommended.",
         )
     )
-
 
     # ========================================================
     # 16. Build candidate knowledge
@@ -1355,15 +1351,12 @@ async def verify_candidate(
     if not isinstance(candidate_knowledge, str):
         candidate_knowledge = ""
 
-
     # ========================================================
     # 17. Gemini candidate insight
     # ========================================================
 
     try:
-        candidate_insight = generate_candidate_insight(
-            candidate_knowledge
-        )
+        candidate_insight = generate_candidate_insight(candidate_knowledge)
     except Exception as exc:
         print(
             "Gemini candidate insight error:",
@@ -1372,11 +1365,11 @@ async def verify_candidate(
         candidate_insight = ""
 
     if not isinstance(candidate_insight, str):
-        candidate_insight = str(
-            candidate_insight or ""
-        ) # ========================================================
-           # 16. Strengths
-        # ========================================================
+        candidate_insight = str(candidate_insight or "")
+
+    # ========================================================
+    # 18. Strengths
+    # ========================================================
 
     strengths = []
 
@@ -1398,16 +1391,11 @@ async def verify_candidate(
             )
         ).strip()
 
-        if (
-            claim_text
-            and evidence_level == "strong"
-        ):
-            strengths.append(
-                claim_text
-            )
+        if claim_text and evidence_level == "strong":
+            strengths.append(claim_text)
 
     # ========================================================
-    # 17. Warnings
+    # 19. Warnings
     # ========================================================
 
     warnings = []
@@ -1430,33 +1418,22 @@ async def verify_candidate(
             )
         ).strip()
 
-        if (
-            claim_text
-            and evidence_level in {
-                "weak",
-                "none",
-            }
-        ):
-            warnings.append(
-                f"Limited supporting evidence for {claim_text}."
-            )
+        if claim_text and evidence_level in {
+            "weak",
+            "none",
+        }:
+            warnings.append(f"Limited supporting evidence for {claim_text}.")
 
     if not github_evidence.get(
         "profile_found",
         False,
     ):
-        warnings.append(
-            "GitHub profile could not be verified."
-        )
+        warnings.append("GitHub profile could not be verified.")
 
     # Remove duplicates
-    strengths = list(
-        dict.fromkeys(strengths)
-    )
+    strengths = list(dict.fromkeys(strengths))
 
-    warnings = list(
-        dict.fromkeys(warnings)
-    )
+    warnings = list(dict.fromkeys(warnings))
     claim_stats = {
         "detected": len(verified_claims),
         "supported": 0,
@@ -1468,9 +1445,7 @@ async def verify_candidate(
         if not isinstance(claim, dict):
             continue
 
-        status = str(
-            claim.get("rag_status", "")
-        ).strip().lower()
+        status = str(claim.get("rag_status", "")).strip().lower()
 
         if status == "supported":
             claim_stats["supported"] += 1
@@ -1479,10 +1454,9 @@ async def verify_candidate(
         elif status == "unsupported":
             claim_stats["unsupported"] += 1
 
-
-        # ========================================================
-        # 18. Final CandidateReport
-        # ========================================================
+    # ========================================================
+    # 20. Final CandidateReport
+    # ========================================================
 
     return CandidateReport(
         trust_score=max(
@@ -1492,6 +1466,11 @@ async def verify_candidate(
                 trust_score,
             ),
         ),
+        
+         score_breakdown=score_result.get(
+            "score_breakdown",
+            {}
+        ),
         ai_confidence=max(
             0,
             min(
@@ -1499,17 +1478,17 @@ async def verify_candidate(
                 ai_confidence,
             ),
         ),
+        
+       
         verified_claims=verified_count,
         risk_level=risk_level,
         recruiter_verdict=recruiter_verdict,
         skills=skills,
         strengths=strengths,
         warnings=warnings,
-
         identity=identity_result,
         github_evidence=github_evidence,
         linkedin_evidence=linkedin_evidence,
-
         claims=verified_claims,
         claim_stats=claim_stats,
         candidate_insight=candidate_insight,

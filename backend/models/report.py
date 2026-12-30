@@ -12,6 +12,7 @@ class CandidateReport(BaseModel):
 
     trust_score: int
     ai_confidence: int
+    score_breakdown: dict
 
     # ========================================================
     # CLAIM VERIFICATION
@@ -36,8 +37,8 @@ class CandidateReport(BaseModel):
 
     claims: list[dict]
     claim_stats: dict
-    
- # ========================================================
+
+    # ========================================================
     # SOURCE VERIFICATION
     # ========================================================
 

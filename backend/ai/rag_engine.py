@@ -139,7 +139,19 @@ CLAIM_SUPPORTING_TECHNOLOGIES = {
         "scikit-learn",
         "sklearn",
     },
+
+
+
+    "postgresql": {
+        "psycopg2",
+        "psycopg",
+        "asyncpg",
+    },
+       "sql": {
+        "sqlalchemy",
+    },
 }
+
 
 # ============================================================
 # BASIC HELPERS
@@ -714,6 +726,7 @@ def extract_linkedin_text(
 # GITHUB STRUCTURED MATCHING
 # ============================================================
 
+
 def find_github_structured_evidence(
     claim: str,
     github_evidence: dict,
@@ -761,6 +774,9 @@ def find_github_structured_evidence(
             )
 
             evidence_types = set()
+
+
+
 
             # ------------------------------------------------
             # TECHNOLOGIES
@@ -871,6 +887,36 @@ def find_github_structured_evidence(
     # GLOBAL GITHUB EVIDENCE
     # ========================================================
 
+    # Explicit GitHub profile evidence
+    normalized_claim = normalize_text(claim)
+
+    if normalized_claim == "github":
+        profile_found = github_evidence.get(
+            "profile_found",
+            False,
+        )
+
+        repository_count = github_evidence.get(
+            "repository_count",
+            0,
+        )
+
+        if (
+            profile_found is True
+            and isinstance(repository_count, int)
+            and not isinstance(repository_count, bool)
+            and repository_count > 0
+        ):
+            matched_repositories = [
+                {
+                    "name": _safe_string(repo.get("name", "")),
+                    "evidence_types": ["public repository activity"],
+                }
+                for repo in github_evidence.get("repositories", [])
+                if isinstance(repo, dict)
+                and _safe_string(repo.get("name", ""))
+            ]
+
     global_evidence_types = set()
 
     for key in [
@@ -906,79 +952,54 @@ def find_github_structured_evidence(
     # ========================================================
     # BUILD RESULT
     # ========================================================
-    evidence_type_labels = {
-        "technology": "technology",
-        "supporting_technology": "supporting technology",
-        "language": "primary language",
-        "languages": "language statistics",
-        "topic": "topic",
-}
 
-    if (
-            matched_repositories
-        or global_evidence_types
-    ):
+    evidence_lines = []
 
-        evidence_lines = []
-
-        for repository in matched_repositories:
-
-            evidence_lines.append(
-                (
-                    f"GitHub repository "
-                    f"'{repository['name']}' "
-                    f"contains evidence for "
-                    f"'{claim}' through "
-                    f"{', '.join(
-    evidence_type_labels.get(
-        evidence_type,
-        evidence_type,
-    )
-    for evidence_type in repository["evidence_types"]
-)}."
-                )
-            )
-
-        for evidence_type in sorted(
-            global_evidence_types
-        ):
-
-            evidence_lines.append(
-                (
-                    f"GitHub "
-                    f"{evidence_type.replace('_', ' ')} "
-                    f"contains evidence for "
-                    f"'{claim}'."
-                )
-            )
-
-        repository_count = len(
-            matched_repositories
+    for evidence_type in sorted(global_evidence_types):
+        evidence_lines.append(
+            f"GitHub {evidence_type.replace('_', ' ')} "
+            f"contains evidence for '{claim}'."
         )
 
-        if repository_count >= 2:
-            confidence = 98
+    for repository in matched_repositories:
+        repo_name = repository["name"]
+        evidence_types = ", ".join(
+            repository["evidence_types"]
+        )
 
-        elif repository_count == 1:
-            confidence = 95
+        evidence_lines.append(
+            f"Repository '{repo_name}' supports "
+            f"'{claim}' through {evidence_types} evidence."
+        )
 
-        elif global_evidence_types:
+    if evidence_lines:
+        repository_count = len(matched_repositories)
+
+        
+        if global_evidence_types:
             confidence = 90
-
+        elif repository_count > 0:
+            confidence = 60
         else:
             confidence = 0
 
+
+    
         return {
             "matched": True,
             "confidence": confidence,
-            "evidence": " ".join(
-                evidence_lines
-            )[:1000],
+            "status": (
+                "supported"
+                if normalize_text(claim) == "github"
+                else "partially_supported"
+            ),
+            "evidence": " ".join(evidence_lines)[:1000],
             "repositories": [
                 item["name"]
                 for item in matched_repositories
             ],
         }
+
 
     return {
         "matched": False,
@@ -986,6 +1007,7 @@ def find_github_structured_evidence(
         "evidence": "",
         "repositories": [],
     }
+
 
 
 # ============================================================
@@ -997,6 +1019,7 @@ def verify_claim_with_rag(
     resume_text: str = "",
     github_evidence: Optional[dict] = None,
     linkedin_evidence: Optional[dict] = None,
+    claim_type: str = "",
 ) -> dict:
     """
     Verify one candidate claim.
@@ -1033,6 +1056,10 @@ def verify_claim_with_rag(
         claim
     ).strip()
 
+
+    claim_type = _safe_string(claim_type).strip().lower()
+
+
     # ========================================================
     # EMPTY CLAIM
     # ========================================================
@@ -1055,89 +1082,109 @@ def verify_claim_with_rag(
         evidence_text=resume_text,
         source_name="resume",
     )
+    
+        # ========================================================
+    # CERTIFICATION CLAIMS
+    # ========================================================
+    claim_type_normalized = _safe_string(
+        claim_type
+    ).strip().lower()
+
+    if claim_type_normalized in {
+        "certification",
+        "certificate",
+    }:
+        resume_matched = resume_result.get(
+            "matched",
+            False,
+        )
+
+        evidence = []
+
+        if resume_matched:
+            evidence.append({
+                "source": "resume",
+                "text": resume_result.get(
+                    "evidence",
+                    "",
+                ),
+                "confidence": safe_confidence(
+                    resume_result.get(
+                        "confidence",
+                        0,
+                    )
+                ),
+            })
+        print(
+            "DEBUG CERT RAG BRANCH:",
+            {
+                "claim_type": claim_type_normalized,
+                "resume_matched": resume_matched,
+                "confidence_returned": 30 if resume_matched else 0,
+            },
+        )
+
+        return {
+            "status": "needs_review",
+            "confidence": 30 if resume_matched else 0,
+            "evidence": evidence,
+            "sources": ["resume"] if resume_matched else [],
+        }
 
     # ========================================================
     # 2. GITHUB
     # ========================================================
 
+   
     print(
         "DEBUG ML SUPPORT:",
         claim_text,
         supporting_technologies(claim_text),
     )
 
-    github_structured = (
-        find_github_structured_evidence(
-            claim=claim_text,
-            github_evidence=github_evidence,
-        )
+    github_structured = find_github_structured_evidence(
+        claim=claim_text,
+        github_evidence=github_evidence,
     )
-    print(
-        "DEBUG GITHUB STRUCTURED:",
-        claim_text,
-    repr(github_structured),
-)
 
-    if github_structured.get(
-        "matched",
-        False,
-    ):
+    if normalize_text(claim_text) in {"git", "github"}:
+        print(
+            "DEBUG TARGET STRUCTURED:",
+            claim_text,
+            repr(github_structured),
+        )
 
+    if github_structured.get("matched", False):
         github_result = {
             "source": "github",
             "matched": True,
             "confidence": safe_confidence(
-                github_structured.get(
-                    "confidence",
-                    0,
-                )
+                github_structured.get("confidence", 0)
             ),
-            "evidence": github_structured.get(
-                "evidence",
-                "",
-            ),
-            "repositories": github_structured.get(
-                "repositories",
-                [],
-            ),
+            "evidence": github_structured.get("evidence", ""),
+            "repositories": github_structured.get("repositories", []),
         }
-
     else:
-
-        # ----------------------------------------------------
         # FALLBACK: STRICT GITHUB TEXT SEARCH
-        # ----------------------------------------------------
+        github_text = extract_github_text(github_evidence)
 
-        github_text = extract_github_text(
-            github_evidence
-        )
-
-        github_text_result = (
-            find_best_text_evidence(
-                claim=claim_text,
-                evidence_text=github_text,
-                source_name="github",
-            )
+        github_text_result = find_best_text_evidence(
+            claim=claim_text,
+            evidence_text=github_text,
+            source_name="github",
         )
 
         github_result = {
             "source": "github",
-            "matched": github_text_result.get(
-                "matched",
-                False,
-            ),
+            "matched": github_text_result.get("matched", False),
             "confidence": safe_confidence(
-                github_text_result.get(
-                    "confidence",
-                    0,
-                )
+                github_text_result.get("confidence", 0)
             ),
-            "evidence": github_text_result.get(
-                "evidence",
-                "",
-            ),
+            "evidence": github_text_result.get("evidence", ""),
             "repositories": [],
         }
+
+
 
     # ========================================================
     # 3. LINKEDIN
@@ -1362,169 +1409,72 @@ def verify_claims_with_rag(
         return verified_claims
 
     for claim in claims:
-
         try:
-
-            # ------------------------------------------------
-            # Extract claim text
-            # ------------------------------------------------
-
             if isinstance(claim, dict):
-
-                claim_text = _safe_string(
-                    claim.get(
-                        "claim",
-                        "",
-                    )
-                ).strip()
-
+                claim_text = _safe_string(claim.get("claim", "")).strip()
+                claim_type = _safe_string(
+                    claim.get("type", claim.get("claim_type", ""))
+                ).strip().lower()
             else:
-
-                claim_text = _safe_string(
-                    claim
-                ).strip()
-
-            # ------------------------------------------------
-            # Verify
-            # ------------------------------------------------
+                claim_text = _safe_string(claim).strip()
+                claim_type = ""
 
             result = verify_claim_with_rag(
                 claim=claim_text,
                 resume_text=resume_text,
                 github_evidence=github_evidence,
                 linkedin_evidence=linkedin_evidence,
+                claim_type=_safe_string(claim_type).strip().lower(),
             )
 
             print(
-                "RAG RAW RESULT:",
-                repr(result),
+                "\n========== PERSONADNA RAG DEBUG ==========",
+                flush=True,
             )
-
-            # ------------------------------------------------
-            # Update original claim
-            # ------------------------------------------------
+            print("CLAIM:", claim_text, flush=True)
+            print("CLAIM TYPE:", claim_type, flush=True)
+            print("RAG RESULT:", repr(result), flush=True)
+            print("==========================================\n", flush=True)
 
             if isinstance(claim, dict):
-
-                updated_claim = dict(
-                    claim
-                )
-
-                updated_claim[
-                    "rag_status"
-                ] = result.get(
-                    "status",
-                    "needs_review",
-                )
-
-                updated_claim[
-                    "rag_confidence"
-                ] = result.get(
-                    "confidence",
-                    0,
-                )
-
-                updated_claim[
-                    "rag_evidence"
-                ] = result.get(
-                    "evidence",
-                    [],
-                )
-
-                updated_claim[
-                    "rag_sources"
-                ] = result.get(
-                    "sources",
-                    [],
-                )
-
-                verified_claims.append(
-                    updated_claim
-                )
-
+                updated_claim = dict(claim)
+                updated_claim["rag_status"] = result.get("status", "needs_review")
+                updated_claim["rag_confidence"] = result.get("confidence", 0)
+                updated_claim["rag_evidence"] = result.get("evidence", [])
+                updated_claim["rag_sources"] = result.get("sources", [])
+                verified_claims.append(updated_claim)
             else:
-
                 verified_claims.append(
                     {
                         "claim": claim_text,
-                        "rag_status": result.get(
-                            "status",
-                            "needs_review",
-                        ),
-                        "rag_confidence": result.get(
-                            "confidence",
-                            0,
-                        ),
-                        "rag_evidence": result.get(
-                            "evidence",
-                            [],
-                        ),
-                        "rag_sources": result.get(
-                            "sources",
-                            [],
-                        ),
+                        "rag_status": result.get("status", "needs_review"),
+                        "rag_confidence": result.get("confidence", 0),
+                        "rag_evidence": result.get("evidence", []),
+                        "rag_sources": result.get("sources", []),
                     }
                 )
 
         except Exception as exc:
+            print(f"RAG verification error: {claim!r}")
+            print("Error:", repr(exc))
 
-            # ------------------------------------------------
-            # One bad claim must not crash pipeline.
-            # ------------------------------------------------
-
-            print(
-                f"RAG verification error: "
-                f"{claim!r}"
-            )
-
-            print(
-                "Error:",
-                repr(exc),
-            )
-
-            if isinstance(
-                claim,
-                dict,
-            ):
-
-                failed_claim = dict(
-                    claim
-                )
-
-                failed_claim[
-                    "rag_status"
-                ] = "needs_review"
-
-                failed_claim[
-                    "rag_confidence"
-                ] = 0
-
-                failed_claim[
-                    "rag_evidence"
-                ] = []
-
-                failed_claim[
-                    "rag_sources"
-                ] = []
-
-                verified_claims.append(
-                    failed_claim
-                )
-
+            if isinstance(claim, dict):
+                failed_claim = dict(claim)
+                failed_claim["rag_status"] = "needs_review"
+                failed_claim["rag_confidence"] = 0
+                failed_claim["rag_evidence"] = []
+                failed_claim["rag_sources"] = []
+                verified_claims.append(failed_claim)
             else:
-
                 verified_claims.append(
                     {
-                        "claim": _safe_string(
-                            claim
-                        ),
+                        "claim": _safe_string(claim),
                         "rag_status": "needs_review",
                         "rag_confidence": 0,
                         "rag_evidence": [],
                         "rag_sources": [],
                     }
                 )
-
     return verified_claims
 
 
@@ -1783,6 +1733,8 @@ if __name__ == "__main__":
                 "technologies": [
                     "JavaScript",
                     "Flask",
+                    "SQLAlchemy",
+
                 ],
             },
         ],

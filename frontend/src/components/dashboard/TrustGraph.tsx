@@ -52,17 +52,16 @@ function getStatusStyles(status: NodeStatus) {
 export default function TrustGraph({
   report,
 }: TrustGraphProps) {
-  const githubMismatch = report.warnings.some((warning) =>
-    warning.toLowerCase().includes("github identity")
-  );
-
   const linkedinMismatch = report.warnings.some((warning) =>
     warning.toLowerCase().includes("linkedin identity")
   );
 
-  const githubFound = report.strengths.some((strength) =>
-    strength.toLowerCase().includes("github profile found")
-  );
+  const githubProfileFound =
+    report.github_evidence?.profile_found === true;
+
+  const githubIdentityMismatch =
+    githubProfileFound &&
+    report.identity?.github_match === false;
 
   const nodes: NodeData[] = [
     {
@@ -77,9 +76,9 @@ export default function TrustGraph({
       subtitle: "Profile + repositories",
       icon: Globe,
       color: "bg-gray-700",
-      status: githubMismatch
+      status: githubIdentityMismatch
         ? "mismatch"
-        : githubFound
+        : githubProfileFound
           ? "verified"
           : "warning",
     },

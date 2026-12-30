@@ -30,8 +30,20 @@ export default function UploadSection({
 }: UploadSectionProps) {
   const [github, setGithub] = useState("");
 
-  const [linkedinProfile, setLinkedinProfile] =
-    useState<LinkedInProfile | null>(null);
+const [linkedinProfile, setLinkedinProfile] =
+  useState<LinkedInProfile | null>(() => {
+    try {
+      const savedProfile = sessionStorage.getItem(
+        "personadna_linkedin_profile"
+      );
+
+      return savedProfile
+        ? JSON.parse(savedProfile)
+        : null;
+    } catch {
+      return null;
+    }
+  });
 
   const [resumeFile, setResumeFile] =
     useState<File | null>(null);
@@ -43,74 +55,91 @@ export default function UploadSection({
   // READ LINKEDIN RESULT AFTER OAUTH REDIRECT
   // ============================================================
 
-  useEffect(() => {
-    const loadLinkedInResult = async () => {
-      const params = new URLSearchParams(
-        window.location.search
+// ============================================================
+// RESTORE LINKEDIN PROFILE AND HANDLE OAUTH RESULT
+// ============================================================
+
+useEffect(() => {
+  const loadLinkedInResult = async () => {
+    const params = new URLSearchParams(
+      window.location.search
+    );
+
+    const resultCode = params.get("linkedin_result");
+
+    // No new OAuth result. Existing profile is restored
+    // automatically from sessionStorage.
+    if (!resultCode) {
+      return;
+    }
+
+    const processedCode = sessionStorage.getItem(
+      "linkedin_result_code"
+    );
+
+    if (processedCode === resultCode) {
+      return;
+    }
+
+    try {
+      const response = await api.get(
+        "/linkedin/result",
+        {
+          params: {
+            code: resultCode,
+          },
+        }
       );
 
-const resultCode =
-  params.get("linkedin_result");
-
-if (!resultCode) {
-  return;
-}
-
-const processedCode = sessionStorage.getItem(
-  "linkedin_result_code"
-);
-
-if (processedCode === resultCode) {
-  return;
-}
-
-sessionStorage.setItem(
-  "linkedin_result_code",
-  resultCode
-);
-
-      try {
-        const response = await api.get(
-          "/linkedin/result",
-          {
-            params: {
-              code: resultCode,
-            },
-          }
-        );
-
-        console.log(
-          "LinkedIn profile received:",
-          response.data
-        );
-
-        if (response.data?.linkedin) {
-          setLinkedinProfile(
-            response.data.linkedin
-          );
-        }
-
-        // Remove linkedin_result from browser URL
-        window.history.replaceState(
-          {},
-          document.title,
-          window.location.pathname
-        );
-      } catch (error) {
-        console.error(
-          "Failed to retrieve LinkedIn profile:",
-          error
-        );
-
-        alert(
-          "LinkedIn connection could not be completed."
+      if (!response.data?.linkedin) {
+        throw new Error(
+          "LinkedIn profile was not returned by backend."
         );
       }
-    };
 
-    loadLinkedInResult();
-  }, []);
+      const profile = response.data.linkedin;
 
+      // Update React state
+      setLinkedinProfile(profile);
+
+      // Preserve profile after refresh
+      sessionStorage.setItem(
+        "personadna_linkedin_profile",
+        JSON.stringify(profile)
+      );
+
+      // Mark as processed only after success
+      sessionStorage.setItem(
+        "linkedin_result_code",
+        resultCode
+      );
+
+      // Clean OAuth result from URL
+      window.history.replaceState(
+        {},
+        document.title,
+        window.location.pathname
+      );
+
+      console.log(
+        "LinkedIn profile restored successfully:",
+        profile
+      );
+
+    } catch (error) {
+      console.error(
+        "LinkedIn profile retrieval failed:",
+        error
+      );
+
+      alert(
+        "LinkedIn connection could not be completed."
+      );
+    }
+  };
+
+  loadLinkedInResult();
+}, []);
   // ============================================================
   // RESUME
   // ============================================================

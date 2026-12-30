@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from typing import Any
-
-from fastapi import APIRouter, HTTPException
+import os
+from typing import Any;
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from backend.ai.linkedin_oauth import (
+    LINKEDIN_REDIRECT_URI,
     build_linkedin_authorization_url,
     exchange_code_for_token,
     fetch_authorized_linkedin_data,
@@ -19,33 +20,52 @@ router = APIRouter(
     tags=["LinkedIn"],
 )
 
-# ============================================================
-# Helpers
-# ============================================================
-# ============================================================
-# LinkedIn OAuth Routes
-# ============================================================
+FRONTEND_URL = os.getenv(
+    "FRONTEND_URL",
+    "http://localhost:5173",
+).rstrip("/")
+
+
+def frontend_redirect(query: str):
+    response = RedirectResponse(
+        url=f"{FRONTEND_URL}?{query}",
+        status_code=307,
+    )
+
+    response.delete_cookie(
+        key="linkedin_oauth_state",
+        path="/linkedin/callback",
+    )
+
+    return response
+
 
 @router.get("/connect")
 async def linkedin_connect():
-    """
-    Start the LinkedIn OAuth authorization flow.
-    """
-
     try:
-        authorization_url, _ = (
+        authorization_url, state = (
             build_linkedin_authorization_url()
         )
 
-        return RedirectResponse(
-            url=authorization_url
+        response = RedirectResponse(
+            url=authorization_url,
+            status_code=307,
         )
 
-    except Exception as exc:
-        print(
-            "LinkedIn connect error:",
-            repr(exc),
+        response.set_cookie(
+            key="linkedin_oauth_state",
+            value=state,
+            httponly=True,
+            secure=LINKEDIN_REDIRECT_URI.startswith("https://"),
+            samesite="lax",
+            max_age=600,
+            path="/linkedin/callback",
         )
+
+        return response
+
+    except Exception as exc:
+        print("LinkedIn connect error:", repr(exc))
 
         raise HTTPException(
             status_code=500,
@@ -55,122 +75,87 @@ async def linkedin_connect():
 
 @router.get("/callback")
 async def linkedin_callback(
+    request: Request,
     code: str = "",
     state: str = "",
     error: str = "",
+    error_description: str = "",
 ):
-    """
-    Handle the callback from LinkedIn after authorization.
-    """
+    stored_state = request.cookies.get(
+        "linkedin_oauth_state",
+        "",
+    )
+
+    if not validate_oauth_state(state, stored_state):
+        print("LinkedIn OAuth state validation failed.")
+        return frontend_redirect("linkedin_error=invalid_state")
 
     if error:
-        raise HTTPException(
-            status_code=400,
-            detail=f"LinkedIn authorization failed: {error}",
-        )
+        print("LinkedIn authorization error:", error, error_description)
+        return frontend_redirect("linkedin_error=authorization_failed")
 
     if not code:
-        raise HTTPException(
-            status_code=400,
-            detail="LinkedIn authorization code is missing.",
-        )
-
-    if not validate_oauth_state(state):
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid or expired LinkedIn OAuth state.",
-        )
+        return frontend_redirect("linkedin_error=missing_code")
 
     try:
-        # ----------------------------------------------------
-        # Exchange authorization code for access token
-        # ----------------------------------------------------
+        print("STEP 1: Exchanging LinkedIn authorization code")
 
         token_data = exchange_code_for_token(code)
 
-        access_token = token_data.get(
-            "access_token",
-            "",
-        )
+        print("STEP 2: Token exchange successful")
+
+        access_token = token_data.get("access_token", "")
 
         if not access_token:
             raise RuntimeError(
                 "LinkedIn access token was not returned."
             )
 
-        # ----------------------------------------------------
-        # Fetch authorized LinkedIn data
-        # ----------------------------------------------------
+        print("STEP 3: Fetching LinkedIn profile")
 
-        linkedin_data = (
-            fetch_authorized_linkedin_data(
-                access_token
+        linkedin_data = fetch_authorized_linkedin_data(
+            access_token
+        )
+
+        print("STEP 4: LinkedIn profile fetched")
+
+        if not linkedin_data:
+            raise RuntimeError(
+                "LinkedIn returned empty profile data."
             )
-        )
 
-        # ----------------------------------------------------
-        # Store result temporarily
-        # ----------------------------------------------------
+        result_code = create_oauth_result(linkedin_data)
 
-        result_code = create_oauth_result(
-            linkedin_data
-        )
-
-        # ----------------------------------------------------
-        # Redirect back to frontend
-        # ----------------------------------------------------
-
-        frontend_url = (
-            "http://localhost:5173"
-            f"?linkedin_result={result_code}"
-        )
-
-        return RedirectResponse(
-            url=frontend_url
+        return frontend_redirect(
+            f"linkedin_result={result_code}"
         )
 
     except Exception as exc:
-        print(
-            "LinkedIn callback error:",
-            repr(exc),
+        print("LinkedIn callback error:", repr(exc))
+        return frontend_redirect(
+            "linkedin_error=authorization_failed"
         )
-
-        raise HTTPException(
-            status_code=500,
-            detail="LinkedIn authorization failed.",
-        ) from exc
-
+    
 
 @router.get("/result")
-async def linkedin_result(
-    code: str = "",
-):
-    """
-    Return the temporarily stored LinkedIn result.
-    """
-
+async def linkedin_result(code: str = ""):
     if not code:
         raise HTTPException(
             status_code=400,
-            detail="LinkedIn result code is missing.",
+            detail="LinkedIn result code is required.",
         )
 
-    linkedin_data = consume_oauth_result(
-        code
-    )
+    linkedin_data = consume_oauth_result(code)
 
-    if linkedin_data is None:
+    if not linkedin_data:
         raise HTTPException(
             status_code=404,
-            detail=(
-                "LinkedIn result not found "
-                "or already consumed."
-            ),
+            detail="LinkedIn result not found or already consumed.",
         )
 
-    return {
-        "linkedin": linkedin_data
-    }
+    return {"linkedin": linkedin_data}
+
+
 def normalize_text(value: Any) -> str:
     return str(value or "").strip().lower()
 
@@ -204,16 +189,13 @@ def clean_object_list(
     if not isinstance(values, list):
         return []
 
-    return [
-        value
-        for value in values
-        if isinstance(value, dict)
-    ]
+    return [value for value in values if isinstance(value, dict)]
 
 
 # ============================================================
 # Empty / unavailable state
 # ============================================================
+
 
 def linkedin_unavailable(
     linkedin_url: str,
@@ -227,18 +209,14 @@ def linkedin_unavailable(
         "profile_url": linkedin_url,
         "consent_granted": False,
         "authorized_source": False,
-
         "display_name": "",
         "headline": "",
         "about": "",
-
         "verification_categories": [],
-
         "skills": [],
         "experience": [],
         "education": [],
         "certifications": [],
-
         "evidence": [],
     }
 
@@ -246,6 +224,7 @@ def linkedin_unavailable(
 # ============================================================
 # LinkedIn URL only
 # ============================================================
+
 
 def analyze_linkedin_url(
     linkedin_url: str,
@@ -272,6 +251,7 @@ def analyze_linkedin_url(
 # Authorized LinkedIn data
 # ============================================================
 
+
 def analyze_linkedin_evidence(
     linkedin_url: str,
     profile_data: dict | None = None,
@@ -287,13 +267,10 @@ def analyze_linkedin_evidence(
     integration after member consent.
     """
 
-
-
     if not consent_granted:
         return linkedin_unavailable(
             linkedin_url,
             "consent_required",
-
         )
 
     if not isinstance(profile_data, dict):
@@ -492,27 +469,19 @@ def analyze_linkedin_evidence(
         "profile_found": True,
         "profile_data_available": True,
         "evidence_status": (
-            "verified_data_available"
-            if evidence
-            else "authorized_but_no_evidence"
+            "verified_data_available" if evidence else "authorized_but_no_evidence"
         ),
         "profile_url": linkedin_url,
         "consent_granted": True,
         "authorized_source": True,
-
         "display_name": display_name,
         "headline": headline,
         "about": about,
-
-        "verification_categories": (
-            verification_categories
-        ),
-
+        "verification_categories": (verification_categories),
         "skills": skills,
         "experience": experience,
         "education": education,
         "certifications": certifications,
-
         "evidence": evidence,
     }
 
@@ -520,6 +489,7 @@ def analyze_linkedin_evidence(
 # ============================================================
 # Skill evidence
 # ============================================================
+
 
 def linkedin_supports_skill(
     skill: str,
@@ -537,21 +507,14 @@ def linkedin_supports_skill(
     ):
         return False
 
-    target = normalize_text(
-        skill
-    )
+    target = normalize_text(skill)
 
     for linkedin_skill in linkedin_evidence.get(
         "skills",
         [],
     ):
 
-        if (
-            normalize_text(
-                linkedin_skill
-            )
-            == target
-        ):
+        if normalize_text(linkedin_skill) == target:
             return True
 
     return False
@@ -560,6 +523,7 @@ def linkedin_supports_skill(
 # ============================================================
 # Experience evidence
 # ============================================================
+
 
 def linkedin_supports_experience(
     company: str,
@@ -572,9 +536,7 @@ def linkedin_supports_experience(
     ):
         return False
 
-    target = normalize_text(
-        company
-    )
+    target = normalize_text(company)
 
     for item in linkedin_evidence.get(
         "experience",
@@ -591,11 +553,7 @@ def linkedin_supports_experience(
             )
         )
 
-        if (
-            target
-            and company_name
-            and target == company_name
-        ):
+        if target and company_name and target == company_name:
             return True
 
     return False
@@ -604,6 +562,7 @@ def linkedin_supports_experience(
 # ============================================================
 # Education evidence
 # ============================================================
+
 
 def linkedin_supports_education(
     institution: str,
@@ -616,9 +575,7 @@ def linkedin_supports_education(
     ):
         return False
 
-    target = normalize_text(
-        institution
-    )
+    target = normalize_text(institution)
 
     for item in linkedin_evidence.get(
         "education",
@@ -635,18 +592,16 @@ def linkedin_supports_education(
             )
         )
 
-        if (
-            target
-            and school
-            and target in school
-        ):
+        if target and school and target in school:
             return True
 
     return False
 
+
 # ============================================================
 # Certification evidence
 # ============================================================
+
 
 def linkedin_supports_certification(
     certificate: str,
@@ -668,23 +623,17 @@ def linkedin_supports_certification(
     ):
         return False
 
-    target = normalize_text(
-        certificate
-    )
+    target = normalize_text(certificate)
 
     if not target:
         return False
 
-    for linkedin_certificate in (
-        linkedin_evidence.get(
-            "certifications",
-            [],
-        )
+    for linkedin_certificate in linkedin_evidence.get(
+        "certifications",
+        [],
     ):
 
-        candidate = normalize_text(
-            linkedin_certificate
-        )
+        candidate = normalize_text(linkedin_certificate)
 
         if not candidate:
             continue
@@ -692,16 +641,16 @@ def linkedin_supports_certification(
         if candidate == target:
             return True
 
-        if (
-            target in candidate
-            or candidate in target
-        ):
+        if target in candidate or candidate in target:
             return True
 
     return False
+
+
 # ============================================================
 # Add LinkedIn evidence to claims
 # ============================================================
+
 
 def enrich_claims_with_linkedin(
     claims: list[dict],
@@ -737,11 +686,7 @@ def enrich_claims_with_linkedin(
 
         if claim_type == "skill":
 
-            claim[
-                "evidence"
-            ][
-                "linkedin"
-            ] = linkedin_supports_skill(
+            claim["evidence"]["linkedin"] = linkedin_supports_skill(
                 str(
                     claim.get(
                         "claim",
@@ -751,7 +696,7 @@ def enrich_claims_with_linkedin(
                 linkedin_evidence,
             )
 
-                   # ----------------------------------------------------
+            # ----------------------------------------------------
         # Certifications
         # ----------------------------------------------------
 
@@ -767,9 +712,7 @@ def enrich_claims_with_linkedin(
                 )
             )
 
-            target = normalize_text(
-                claim_title
-            )
+            target = normalize_text(claim_title)
 
             matched_certificate = False
 
@@ -778,44 +721,30 @@ def enrich_claims_with_linkedin(
                 False,
             ):
 
-                for linkedin_certificate in (
-                    linkedin_evidence.get(
-                        "certifications",
-                        [],
-                    )
+                for linkedin_certificate in linkedin_evidence.get(
+                    "certifications",
+                    [],
                 ):
 
-                    linkedin_certificate_text = normalize_text(
-                        linkedin_certificate
-                    )
+                    linkedin_certificate_text = normalize_text(linkedin_certificate)
 
                     if not linkedin_certificate_text:
                         continue
 
                     # Exact title match
-                    if (
-                        linkedin_certificate_text
-                        == target
-                    ):
+                    if linkedin_certificate_text == target:
                         matched_certificate = True
                         break
 
                     # Safe partial matching for issuer/title
-                    if (
-                        target
-                        and (
-                            target in linkedin_certificate_text
-                            or linkedin_certificate_text in target
-                        )
+                    if target and (
+                        target in linkedin_certificate_text
+                        or linkedin_certificate_text in target
                     ):
                         matched_certificate = True
                         break
 
-            claim[
-                "evidence"
-            ][
-                "linkedin"
-            ] = matched_certificate
+            claim["evidence"]["linkedin"] = matched_certificate
         # ----------------------------------------------------
         # Everything else remains unverified until
         # we have structured matching logic for that claim.
@@ -823,9 +752,7 @@ def enrich_claims_with_linkedin(
 
         else:
 
-            claim[
-                "evidence"
-            ].setdefault(
+            claim["evidence"].setdefault(
                 "linkedin",
                 False,
             )
@@ -836,6 +763,7 @@ def enrich_claims_with_linkedin(
 # ============================================================
 # LinkedIn summary
 # ============================================================
+
 
 def build_linkedin_summary(
     linkedin_evidence: dict,
@@ -854,10 +782,7 @@ def build_linkedin_summary(
 
     if status == "verified_data_available":
 
-        message = (
-            "Authorized LinkedIn evidence is available "
-            "for review."
-        )
+        message = "Authorized LinkedIn evidence is available " "for review."
 
     elif status == "url_only":
 
@@ -883,16 +808,10 @@ def build_linkedin_summary(
 
     else:
 
-        message = (
-            "No LinkedIn evidence is currently available."
-        )
+        message = "No LinkedIn evidence is currently available."
 
     return {
         "status": status,
-
-
-
-
         "authorized": bool(
             linkedin_evidence.get(
                 "authorized_source",

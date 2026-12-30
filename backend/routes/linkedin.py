@@ -1,7 +1,8 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from backend.ai.linkedin_oauth import (
+    LINKEDIN_REDIRECT_URI,
     build_linkedin_authorization_url,
     validate_oauth_state,
     exchange_code_for_token,
@@ -12,24 +13,52 @@ from backend.ai.linkedin_oauth import (
 
 router = APIRouter()
 
+FRONTEND_URL = "http://localhost:5173"
+
+
+def frontend_redirect(query: str):
+    """Redirect to frontend and clear the OAuth state cookie."""
+
+    response = RedirectResponse(
+        url=f"{FRONTEND_URL}?{query}",
+        status_code=307,
+    )
+
+    response.delete_cookie(
+        key="linkedin_oauth_state",
+        path="/linkedin/callback",
+    )
+
+    return response
+
 
 @router.get("/linkedin/connect")
 async def linkedin_connect():
-    """
-    Start the LinkedIn OAuth flow.
-
-    The user is redirected to LinkedIn's authorization page.
-    """
     try:
-        authorization_url, _ = build_linkedin_authorization_url()
+        authorization_url, state = (
+            build_linkedin_authorization_url()
+        )
 
-        return RedirectResponse(
+        response = RedirectResponse(
             url=authorization_url,
             status_code=307,
         )
 
+        response.set_cookie(
+            key="linkedin_oauth_state",
+            value=state,
+            httponly=True,
+            secure=LINKEDIN_REDIRECT_URI.startswith("https://"),
+            samesite="lax",
+            max_age=600,
+            path="/linkedin/callback",
+        )
+
+        return response
+
     except Exception as exc:
         print("LinkedIn connect error:", repr(exc))
+
         raise HTTPException(
             status_code=500,
             detail="Unable to start LinkedIn authorization.",
@@ -38,18 +67,28 @@ async def linkedin_connect():
 
 @router.get("/linkedin/callback")
 async def linkedin_callback(
+    request: Request,
     code: str = "",
     state: str = "",
     error: str = "",
     error_description: str = "",
 ):
-    """
-    Handle LinkedIn's OAuth callback.
+    """Handle LinkedIn OAuth callback."""
 
-    LinkedIn redirects the user here after authorization.
-    """
-    frontend_url = "http://localhost:5173"
+    stored_state = request.cookies.get(
+        "linkedin_oauth_state",
+        "",
+    )
 
+    # Validate OAuth state first.
+    if not validate_oauth_state(state, stored_state):
+        print("LinkedIn OAuth state validation failed.")
+
+        return frontend_redirect(
+            "linkedin_error=invalid_state"
+        )
+
+    # Handle LinkedIn authorization errors.
     if error:
         print(
             "LinkedIn authorization error:",
@@ -57,59 +96,34 @@ async def linkedin_callback(
             error_description,
         )
 
-        return RedirectResponse(
-            url=(
-                f"{frontend_url}"
-                "?linkedin_error=authorization_failed"
-            ),
-            status_code=307,
+        return frontend_redirect(
+            "linkedin_error=authorization_failed"
         )
 
     if not code:
-        return RedirectResponse(
-            url=(
-                f"{frontend_url}"
-                "?linkedin_error=missing_code"
-            ),
-            status_code=307,
-        )
-
-    if not state:
-        return RedirectResponse(
-            url=(
-                f"{frontend_url}"
-                "?linkedin_error=missing_state"
-            ),
-            status_code=307,
+        return frontend_redirect(
+            "linkedin_error=missing_code"
         )
 
     try:
-        if not validate_oauth_state(state):
-            print("LinkedIn OAuth state validation failed.")
-
-            return RedirectResponse(
-                url=(
-                    f"{frontend_url}"
-                    "?linkedin_error=invalid_state"
-                ),
-                status_code=307,
-            )
-
+        # Exchange authorization code for access token.
         access_token_data = exchange_code_for_token(code)
 
-        access_token = access_token_data.get("access_token", "")
+        access_token = access_token_data.get(
+            "access_token",
+            "",
+        )
 
         if not access_token:
-            print("LinkedIn token response did not contain access_token.")
-
-            return RedirectResponse(
-                url=(
-                    f"{frontend_url}"
-                    "?linkedin_error=token_failed"
-                ),
-                status_code=307,
+            print(
+                "LinkedIn token response did not contain access_token."
             )
 
+            return frontend_redirect(
+                "linkedin_error=token_failed"
+            )
+
+        # Fetch authorized LinkedIn profile data.
         linkedin_data = fetch_authorized_linkedin_data(
             access_token
         )
@@ -117,45 +131,34 @@ async def linkedin_callback(
         if not linkedin_data:
             print("LinkedIn returned empty profile data.")
 
-            return RedirectResponse(
-                url=(
-                    f"{frontend_url}"
-                    "?linkedin_error=profile_failed"
-                ),
-                status_code=307,
+            return frontend_redirect(
+                "linkedin_error=profile_failed"
             )
 
-        result_code = create_oauth_result(linkedin_data)
-
-        redirect_url = (
-            f"{frontend_url}"
-            f"?linkedin_result={result_code}"
+        # Store result temporarily.
+        result_code = create_oauth_result(
+            linkedin_data
         )
 
-        return RedirectResponse(
-            url=redirect_url,
-            status_code=307,
+        return frontend_redirect(
+            f"linkedin_result={result_code}"
         )
 
     except Exception as exc:
-        print("LinkedIn callback error:", repr(exc))
+        print(
+            "LinkedIn callback error:",
+            repr(exc),
+        )
 
-        return RedirectResponse(
-            url=(
-                f"{frontend_url}"
-                "?linkedin_error=authorization_failed"
-            ),
-            status_code=307,
+        return frontend_redirect(
+            "linkedin_error=authorization_failed"
         )
 
 
 @router.get("/linkedin/result")
 async def linkedin_result(code: str = ""):
-    """
-    Retrieve the LinkedIn profile stored during OAuth.
+    """Retrieve LinkedIn profile data using a one-time result code."""
 
-    The result code is one-time use.
-    """
     if not code:
         raise HTTPException(
             status_code=400,
@@ -179,7 +182,10 @@ async def linkedin_result(code: str = ""):
         raise
 
     except Exception as exc:
-        print("LinkedIn result error:", repr(exc))
+        print(
+            "LinkedIn result error:",
+            repr(exc),
+        )
 
         raise HTTPException(
             status_code=500,

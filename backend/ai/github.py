@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlparse
 
+from openai import files
 import requests
 from dotenv import load_dotenv
 
@@ -91,26 +92,39 @@ def github_get(url: str, params: dict | None = None):
 # ============================================================
 
 
-def get_file_content(owner: str, repo_name: str, file_path: str) -> str:
+def get_file_content(
+    owner: str,
+    repo_name: str,
+    file_path: str,
+    cache: dict[str, str] | None = None,
+) -> str:
     """
-    Download and decode a text file from a GitHub repository.
+    Download and decode a text file from GitHub.
+    Reuse previously fetched content when a cache is provided.
     """
-    url = f"{GITHUB_API}/repos/{owner}/{repo_name}/contents/{file_path}"
+    if cache is not None and file_path in cache:
+        return cache[file_path]
 
+    url = f"{GITHUB_API}/repos/{owner}/{repo_name}/contents/{file_path}"
     data = github_get(url)
 
-    if not data:
-        return ""
+    content = ""
 
-    encoded_content = data.get("content")
+    if data:
+        encoded_content = data.get("content")
 
-    if not encoded_content:
-        return ""
+        if encoded_content:
+            try:
+                content = base64.b64decode(
+                    encoded_content
+                ).decode("utf-8", errors="ignore")
+            except Exception:
+                content = ""
 
-    try:
-        return base64.b64decode(encoded_content).decode("utf-8", errors="ignore")
-    except Exception:
-        return ""
+    if cache is not None:
+        cache[file_path] = content
+
+    return content
 
 
 # ============================================================
@@ -118,7 +132,12 @@ def get_file_content(owner: str, repo_name: str, file_path: str) -> str:
 # ============================================================
 
 
-def detect_dependencies(owner: str, repo_name: str, files: list[str]) -> dict:
+def detect_dependencies(
+    owner: str,
+    repo_name: str,
+    files: list[str],
+    file_content_cache: dict[str, str] | None = None,
+) -> dict:
     """
     Inspect common dependency/configuration files and identify technologies actually used.
     """
@@ -130,7 +149,9 @@ def detect_dependencies(owner: str, repo_name: str, files: list[str]) -> dict:
     # --- requirements.txt ---
     requirements_file = normalized_files.get("requirements.txt")
     if requirements_file:
-        content = get_file_content(owner, repo_name, requirements_file)
+        content = get_file_content(
+    owner, repo_name, requirements_file, file_content_cache
+)
         dependency_files["requirements.txt"] = bool(content)
         content_lower = content.lower()
 
@@ -155,7 +176,9 @@ def detect_dependencies(owner: str, repo_name: str, files: list[str]) -> dict:
     # --- package.json ---
     package_file = normalized_files.get("package.json")
     if package_file:
-        content = get_file_content(owner, repo_name, package_file)
+        content = get_file_content(
+    owner, repo_name, package_file, file_content_cache
+)
         dependency_files["package.json"] = bool(content)
         content_lower = content.lower()
 
@@ -182,7 +205,9 @@ def detect_dependencies(owner: str, repo_name: str, files: list[str]) -> dict:
     # --- pyproject.toml ---
     pyproject = normalized_files.get("pyproject.toml")
     if pyproject:
-        content = get_file_content(owner, repo_name, pyproject)
+        content = get_file_content(
+    owner, repo_name, pyproject, file_content_cache
+)
         dependency_files["pyproject.toml"] = bool(content)
         content_lower = content.lower()
 
@@ -212,43 +237,24 @@ def detect_dependencies(owner: str, repo_name: str, files: list[str]) -> dict:
 
 
 def detect_rag_and_jarvis_evidence(
-    owner: str, repo_name: str, files: list[str]
+    owner: str,
+    repo_name: str,
+    files: list[str],
+    file_content_cache: dict[str, str] | None = None,
 ) -> dict:
-    """
-    Detect actual RAG and Jarvis evidence from repository files.
-    This is evidence-based detection, not resume-based guessing.
-    """
+    """Detect actual RAG and Jarvis evidence from repository files."""
     technologies = []
     evidence = {"rag": [], "jarvis": []}
     normalized_files = {file.lower(): file for file in files}
 
     rag_file_patterns = [
-        "rag",
-        "retrieval",
-        "retriever",
-        "vector",
-        "embedding",
-        "embeddings",
-        "chromadb",
-        "faiss",
-        "qdrant",
-        "pinecone",
-        "pgvector",
-        "langchain",
-        "llamaindex",
+        "rag", "retrieval", "retriever", "vector", "embedding",
+        "embeddings", "chromadb", "faiss", "qdrant", "pinecone",
+        "pgvector", "langchain", "llamaindex",
     ]
     jarvis_file_patterns = [
-        "jarvis",
-        "assistant",
-        "voice",
-        "speech",
-        "tts",
-        "stt",
-        "speech_recognition",
-        "pyttsx3",
-        "pygame",
-        "wake_word",
-        "wakeword",
+        "jarvis", "assistant", "voice", "speech", "tts", "stt",
+        "speech_recognition", "pyttsx3", "pygame", "wake_word", "wakeword",
     ]
 
     for original_file in files:
@@ -269,52 +275,39 @@ def detect_rag_and_jarvis_evidence(
                 break
 
     dependency_files_to_check = ["requirements.txt", "pyproject.toml", "package.json"]
+    rag_dependencies = [
+        "langchain", "langchain-community", "langchain-core", "langchain-openai",
+        "langchain-google", "llama-index", "chromadb", "faiss", "qdrant",
+        "pinecone", "pgvector", "sentence-transformers",
+    ]
+    jarvis_dependencies = [
+        "speechrecognition", "pyttsx3", "pygame", "pyaudio", "vosk",
+        "openai", "google-generativeai",
+    ]
 
     for dependency_file in dependency_files_to_check:
         actual_file = normalized_files.get(dependency_file)
         if not actual_file:
             continue
 
-        content = get_file_content(owner, repo_name, actual_file)
+        # The same per-repository cache is shared with detect_dependencies(),
+        # so each dependency file is downloaded at most once per repository.
+        content = get_file_content(
+            owner, repo_name, actual_file, file_content_cache
+        )
         if not content:
             continue
 
         content_lower = content.lower()
-
-        rag_dependencies = [
-            "langchain",
-            "langchain-community",
-            "langchain-core",
-            "langchain-openai",
-            "langchain-google",
-            "llama-index",
-            "chromadb",
-            "faiss",
-            "qdrant",
-            "pinecone",
-            "pgvector",
-            "sentence-transformers",
-        ]
         for dependency in rag_dependencies:
             if dependency in content_lower:
                 evidence["rag"].append({"file": actual_file, "dependency": dependency})
                 if "RAG" not in technologies:
                     technologies.append("RAG")
 
-        jarvis_dependencies = [
-            "speechrecognition",
-            "pyttsx3",
-            "pygame",
-            "pyaudio",
-            "vosk",
-            "openai",
-            "google-generativeai",
-        ]
         for dependency in jarvis_dependencies:
             if dependency in content_lower:
-                evidence["jarvis"].append(
-                    {"file": actual_file, "dependency": dependency}
-                )
+                evidence["jarvis"].append({"file": actual_file, "dependency": dependency})
                 if "Jarvis" not in technologies:
                     technologies.append("Jarvis")
 
@@ -707,41 +700,28 @@ def analyze_repository(
                 break
 
     # --------------------------------------------------------
-    # Dependency Detection
+    # Dependency Detection and RAG / Jarvis Evidence
     # --------------------------------------------------------
+
+    # Keep this cache local to the repository so dependency files are fetched
+    # once and reused by both detectors.
+    file_content_cache: dict[str, str] = {}
 
     dependency_result = detect_dependencies(
         owner,
         repo_name,
         files,
+        file_content_cache,
     )
-
-    technologies.extend(
-        dependency_result.get(
-            "technologies",
-            [],
-        )
-    )
-
-    technologies = list(dict.fromkeys(technologies))
-
-    # --------------------------------------------------------
-    # RAG / Jarvis Evidence
-    # --------------------------------------------------------
+    technologies.extend(dependency_result.get("technologies", []))
 
     specialized_evidence = detect_rag_and_jarvis_evidence(
         owner,
         repo_name,
         files,
+        file_content_cache,
     )
-
-    technologies.extend(
-        specialized_evidence.get(
-            "technologies",
-            [],
-        )
-    )
-
+    technologies.extend(specialized_evidence.get("technologies", []))
     technologies = list(dict.fromkeys(technologies))
 
     # --------------------------------------------------------
